@@ -11,7 +11,8 @@ const FLAGS: u64 = 0x30004;
 const DATA: u64 = 0x40000;
 const BLIP: u64 = DATA + 2 * STRIDE;
 const POS: u64 = 0x60000;
-const STYLE_TABLE: u64 = 0x80000;
+// Keep the style table clear of the 4,096 simulated pool entries.
+const STYLE_TABLE: u64 = 0x800000;
 const STORE: u32 = 0xff09764c;
 const ID: u32 = 0x203;
 
@@ -21,6 +22,7 @@ struct Fixture {
     released: Vec<u32>,
     sprite: Option<(u32, u32, u8)>,
     label: Option<(u64, CString)>,
+    next_slot: Option<u32>,
 }
 
 thread_local! { static STATE:RefCell<Fixture> = RefCell::default(); }
@@ -43,20 +45,34 @@ impl Memory for Sim {
 
 extern "system" fn create(res: &mut Resource, style: &u32, pos: &Position) -> *mut Resource {
     if *style != 0 && pos.0[3] == 0.0 {
-        STATE.with_borrow_mut(|s| s.sprite = None);
-        res.handle = ID;
-        put(FLAGS + 8, 0x03ffffffu32);
-        put(BLIP + 0x140, [ID, 2, 0x100]);
-        put(BLIP + 0xb0, POS);
-        put(POS, BASE + POINT);
-        put(POS + 16, [pos.0[0], pos.0[1], pos.0[2]]);
+        let index = STATE.with_borrow_mut(|s| {
+            s.sprite = None;
+            if let Some(i) = s.next_slot.as_mut() {
+                *i += 1;
+                *i
+            } else {
+                2
+            }
+        });
+        let point = if index == 2 {
+            POS
+        } else {
+            0x600000 + u64::from(index) * 64
+        };
+        let blip = DATA + u64::from(index) * STRIDE;
+        res.handle = (index << 8) | 3;
+        put(FLAGS + 4 * u64::from(index), 0x03ffffffu32);
+        put(blip + 0x140, [res.handle, index, 0x100]);
+        put(blip + 0xb0, point);
+        put(point, BASE + POINT);
+        put(point + 16, [pos.0[0], pos.0[1], pos.0[2]]);
     }
     res
 }
 extern "system" fn release(res: &mut Resource) {
     STATE.with_borrow_mut(|s| s.released.push(res.handle));
+    put(FLAGS + 4 * u64::from(res.handle >> 8), 0x04000010u32);
     res.handle = 0;
-    put(FLAGS + 8, 0x04000010u32);
 }
 extern "system" fn sprite(handle: u32, sprite: u32, rename: u8) {
     STATE.with_borrow_mut(|s| s.sprite = Some((handle, sprite, rename)));
@@ -97,13 +113,13 @@ fn fixture() -> Game<Sim> {
     Game {
         ctx: Sim,
         base: BASE,
-        locations: locations::Api {
+        locations: Some(locations::Api {
             slot_handle: entity_handle,
             find_slot: unbound,
             enter: noop,
             leave: noop,
             refresh: unused,
-        },
+        }),
         create,
         release,
         sprite,
@@ -126,7 +142,6 @@ fn resource_roundtrip_and_recycled_slots() {
     let game = fixture();
     let pool = game.pool().unwrap();
     let places = crate::catalog::load(None).unwrap();
-    let places: Vec<_> = places.into_iter().filter(|p| !p.linked).collect();
     put(BASE + STYLES + 8, 1u16);
     for p in &places {
         put(STYLE_TABLE, p.style);
@@ -157,7 +172,9 @@ fn resource_roundtrip_and_recycled_slots() {
 // The real state word is backed by an aligned, thread-local atomic in this test.
 mod content {
     use super::*;
+    use crate::{FINDS, HINTS, REGULAR, SECRETS, STRICT, Session};
     use std::sync::atomic::{AtomicU32, Ordering};
+    use std::time::{Duration, Instant};
 
     const KEY: u32 = 0x69fddb54;
     const DEF: u64 = 0x100000;
@@ -202,13 +219,13 @@ mod content {
     }
     fn location() -> (Game<Sim>, Pool, View) {
         let mut game = fixture();
-        game.locations = locations::Api {
+        game.locations = Some(locations::Api {
             enter,
             slot_handle: entity_handle,
             find_slot: reverse,
             leave,
             refresh: draw,
-        };
+        });
         let runtime = rt();
         state(0x20);
         let start = runtime - 24 - 0xd0;
@@ -294,7 +311,7 @@ mod content {
     #[test]
     fn handle_without_native_card_link_does_not_count() {
         let (mut game, pool, mut v) = location();
-        game.locations.find_slot = unbound;
+        game.locations.as_mut().unwrap().find_slot = unbound;
         let mut spare = 4;
         assert!(game.update_site(pool, &mut v, true, &mut spare));
         assert_eq!(v.state, ViewState::Empty);
@@ -329,5 +346,177 @@ mod content {
         assert!(game.update_site(pool, &mut v, true, &mut spare));
         assert_eq!(v.state, ViewState::Missing);
         OBSERVED.with_borrow(|obs| assert!(obs.is_empty()));
+    }
+
+    fn single(view: View) -> Session {
+        let sites = crate::catalog::sites().unwrap();
+        let mut p = crate::catalog::load(None)
+            .unwrap()
+            .into_iter()
+            .find(|p| p.site.is_some_and(|id| sites[id].key == KEY))
+            .unwrap();
+        p.site = Some(0);
+        put(BASE + STYLES + 8, 1u16);
+        put(STYLE_TABLE, p.style);
+        let mut session = Session::new(vec![p], vec![view]);
+        session.selection.set_layer(REGULAR, true);
+        session.plan();
+        session
+    }
+
+    #[test]
+    fn stalled_registry_falls_back_then_yields_to_real_marker() {
+        let (game, pool, view) = location();
+        let mut s = single(view);
+        put(LOCK, 1u64);
+        let start = Instant::now();
+        s.update(&game, pool, start);
+        assert!(s.markers[0].is_none());
+        let later = start + Duration::from_secs(2);
+        assert_eq!(s.update(&game, pool, later), Some("Ortsverzeichnis belegt"));
+        assert!(s.markers[0].is_some());
+        assert_eq!(s.views[0].state, ViewState::Deferred);
+        assert!(!s.views[0].touched);
+        // A separate real marker is discovered while the registry is busy.
+        put(LOCK, FREE);
+        put(SLOTS + 0x2c, 0x304u32);
+        put(FLAGS + 12, 0x04ffffffu32);
+        put(DATA + 3 * STRIDE + 0x140, 0x304u32);
+        s.update(&game, pool, later + Duration::from_secs(3));
+        assert_eq!(s.views[0].state, ViewState::Known);
+        assert!(s.markers[0].is_none());
+        STATE.with_borrow(|st| assert_eq!(st.released, [ID]));
+        OBSERVED.with_borrow(|obs| assert!(obs.is_empty()));
+    }
+
+    #[test]
+    fn optional_layers_do_not_wait_on_a_busy_registry_or_style() {
+        for layer in [HINTS, FINDS, SECRETS] {
+            let (game, pool, view) = location();
+            put(LOCK, 1u64);
+            let mask = if layer == HINTS { REGULAR } else { layer };
+            let mut rows: Vec<_> = crate::catalog::load(None)
+                .unwrap()
+                .into_iter()
+                .filter(|p| p.site.is_none() && p.group & mask != 0)
+                .take(2)
+                .collect();
+            rows[0].style = 0x77777777;
+            put(BASE + STYLES + 8, 1u16);
+            put(STYLE_TABLE, rows[1].style);
+            let mut s = Session::new(rows, vec![view]);
+            s.selection.set_layer(REGULAR | layer, true);
+            s.plan();
+            s.update(&game, pool, Instant::now());
+            assert_eq!(s.native_pending, [0]);
+            assert_eq!(s.pending, [0]);
+            assert!(s.markers[0].is_none() && s.markers[1].is_some());
+            s.selection.set_layer(layer, false);
+            s.plan();
+            s.update(&game, pool, Instant::now());
+            assert!(s.markers.iter().all(Option::is_none));
+            STATE.with_borrow(|st| assert_eq!(st.released, [ID]));
+        }
+    }
+
+    #[test]
+    fn strict_mode_removes_only_fallback_and_rechecks_after_a_failed_lookup() {
+        let (game, pool, view) = location();
+        let mut s = single(view);
+        put(rt() - 8, 0u16); // unreadable hash-table entry
+        let now = Instant::now();
+        s.update(&game, pool, now);
+        assert!(s.native_pending.is_empty());
+        assert!(s.markers[0].is_some());
+        s.selection.set_layer(STRICT, true);
+        s.plan();
+        s.update(&game, pool, Instant::now());
+        assert!(s.markers[0].is_none());
+        put(rt() - 8, KEY);
+        s.update(&game, pool, now + Duration::from_secs(3));
+        assert_eq!(s.views[0].state, ViewState::Visible);
+        assert!(s.markers[0].is_none());
+        STATE.with_borrow(|st| assert_eq!(st.released, [ID]));
+    }
+
+    #[test]
+    fn absent_location_api_does_not_disable_verified_coordinate_api() {
+        let (mut game, pool, view) = location();
+        game.locations = None;
+        let mut s = single(view);
+        let now = Instant::now();
+        s.update(&game, pool, now);
+        s.update(&game, pool, now + Duration::from_secs(2));
+        assert!(s.markers[0].is_some());
+        s.selection.set_layer(REGULAR, false);
+        s.plan();
+        s.update(&game, pool, now + Duration::from_secs(3));
+        assert!(s.markers[0].is_none() && s.native_pending.is_empty());
+        STATE.with_borrow(|st| assert_eq!(st.released, [ID]));
+    }
+
+    #[test]
+    fn rejected_card_link_is_rolled_back_before_creating_a_fallback() {
+        let (mut game, pool, view) = location();
+        game.locations.as_mut().unwrap().find_slot = unbound;
+        let mut s = single(view);
+        s.update(&game, pool, Instant::now());
+        assert_eq!(s.views[0].state, ViewState::Empty);
+        assert!(!s.views[0].touched && s.markers[0].is_some());
+        OBSERVED.with_borrow(|obs| assert_eq!(*obs, [(rt(), 0x21), (rt(), 0x20)]));
+    }
+
+    #[test]
+    fn blocked_and_known_places_never_get_a_fallback() {
+        for flags in [1, 2, 4, 8] {
+            let (game, pool, view) = location();
+            state(flags);
+            let mut s = single(view);
+            s.update(&game, pool, Instant::now());
+            assert!(s.markers[0].is_none());
+            assert!(s.pending.is_empty() && s.native_pending.is_empty());
+        }
+    }
+
+    #[test]
+    fn full_catalog_stalled_registry_and_hot_toggle_cleanup() {
+        let (game, mut pool, _) = location();
+        put(LOCK, 1u64);
+        pool.capacity = 4096;
+        STATE.with_borrow_mut(|s| s.next_slot = Some(pool.used));
+        let rows = crate::catalog::load(None).unwrap();
+        let styles: std::collections::BTreeSet<_> = rows.iter().map(|p| p.style).collect();
+        put(BASE + STYLES + 8, styles.len() as u16);
+        for (i, key) in styles.into_iter().enumerate() {
+            put(STYLE_TABLE + (i as u64) * 40, key);
+        }
+        let views = crate::catalog::sites()
+            .unwrap()
+            .into_iter()
+            .map(View::new)
+            .collect();
+        let mut s = Session::new(rows, views);
+        s.selection.set_layer(REGULAR, true);
+        s.plan();
+        let start = Instant::now();
+        for tick in 0..300 {
+            pool.used = 500 + s.markers.iter().flatten().count() as u32;
+            s.update(&game, pool, start + Duration::from_millis(tick * 16));
+        }
+        assert_eq!(s.markers.iter().flatten().count(), 1670);
+        assert!(s.pending.is_empty() && s.native_pending.is_empty());
+        assert!(
+            s.views
+                .iter()
+                .all(|v| !v.touched && v.state == ViewState::Deferred)
+        );
+        s.selection.set_layer(REGULAR, false);
+        s.plan();
+        for tick in 300..450 {
+            s.update(&game, pool, start + Duration::from_millis(tick * 16));
+        }
+        assert!(s.markers.iter().all(Option::is_none));
+        assert!(s.pending.is_empty());
+        STATE.with_borrow(|st| assert_eq!(st.released.len(), 1670));
     }
 }

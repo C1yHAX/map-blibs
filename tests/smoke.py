@@ -2,6 +2,7 @@
 
 import ctypes as c
 import os
+import tomllib
 from pathlib import Path
 
 # Optional read-only check of the game build. Never execute the title here.
@@ -12,6 +13,7 @@ if os.getenv("MENYOO_TEST_GAME"):
 
 
 ROOT = Path(__file__).resolve().parents[1]
+VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"].encode()
 DLL = Path(os.getenv("CARGO_TARGET_DIR", ROOT / "target")) / "release/menyoo_map_blips.dll"
 U32, PTR, SIZE, STR = c.c_uint32, c.c_void_p, c.c_size_t, c.c_char_p
 Toggle = c.CFUNCTYPE(None, c.c_bool, SIZE)
@@ -29,13 +31,15 @@ def exercise(dll, version, mode, game="none"):
     class Api(c.Structure):
         _fields_ = [("api_version", U32), ("struct_size", U32), ("slots", PTR * count)]
 
-    menus, toggles, logs, unexpected, reads = [], [], [], [], []
+    menus, toggles, logs, unexpected, reads, notifications = [], [], [], [], [], []
 
     def read(addr, out, length):
         reads.append(addr)
-        if game == "image":
+        if game in ("image", "no_locations"):
             # Serve only code fingerprints. No runtime manager exists on disk.
             if length not in (18, 64):
+                return False
+            if game == "no_locations" and length == 18:
                 return False
             data = IMAGE.get_data(addr - 0x140000000, length)
             if len(data) != length:
@@ -64,7 +68,7 @@ def exercise(dll, version, mode, game="none"):
     unused = c.CFUNCTYPE(c.c_uint64)(lambda: unexpected.append(True) or 0)
     callbacks = {
         0: c.CFUNCTYPE(None, U32, STR)(lambda level, msg: logs.append(msg)),
-        1: c.CFUNCTYPE(None, STR, STR, STR)(lambda *args: None),
+        1: c.CFUNCTYPE(None, STR, STR, STR)(lambda *args: notifications.append(args)),
         2: c.CFUNCTYPE(c.c_uint64)(lambda: 0x140000000 if game != "none" else 0),
         3: c.CFUNCTYPE(c.c_uint64, STR)(lambda key: 0),
         4: c.CFUNCTYPE(c.c_bool, c.c_uint64, PTR, SIZE)(read),
@@ -88,25 +92,40 @@ def exercise(dll, version, mode, game="none"):
         assert result == 0, (result, logs)
         try:
             assert 0 < info.api_version <= version, info.api_version
-            assert info.version == b"0.2.0"
+            assert info.version == VERSION
             assert menus and menus[0] == b"Map Blips", menus
             switches = [item for item in toggles if item[0] == 1]
-            assert [v[1] for v in switches] == [b"Kartenblips anzeigen", b"Weitere Ortshinweise", b"Fundorte", b"Geheimnisse"]
+            assert [v[1] for v in switches] == [b"Kartenblips anzeigen", b"Weitere Ortshinweise", b"Fundorte", b"Geheimnisse", b"Nur Originalorte"]
             assert len(toggles) >= 32, "Missing category controls"
             dll.menyoo_plugin_tick()
             assert not reads, "Disabled plugin read game data"
-            for _, _, initial, callback, data in switches:
+            for _, label, initial, callback, data in switches:
                 assert not initial and callback
                 for enabled in (True, False):
                     Toggle(callback)(enabled, data)
+                    assert b"Map Blips - " + label + (b" AN" if enabled else b" AUS") in logs[-1]
                     dll.menyoo_plugin_tick()
+            assert any(n[1] == b"Kartenblips aktiviert" for n in notifications)
             if game == "image":
                 # Twenty-two build checks once, one manager read per enabled switch.
                 assert len(reads) == 26 and any(b'Karte noch nicht bereit' in msg for msg in logs), logs
+            elif game == "no_locations":
+                # Eight coordinate checks and one failed location check. Never
+                # call into the missing location API or reject the base map.
+                assert len(reads) == 13 and any(b'Karte noch nicht bereit' in msg for msg in logs), logs
             elif game == "wrong":
                 assert reads and any(b'nicht unterst' in msg for msg in logs), logs
             else:
                 assert not reads
+                # Hot reload in the same process, before any marker was created.
+                Toggle(switches[0][3])(True, switches[0][4])
+                dll.menyoo_plugin_shutdown()
+                menus.clear()
+                toggles.clear()
+                assert dll.menyoo_plugin_init(c.byref(api), c.byref(info)) == 0
+                restored = [item for item in toggles if item[0] == 1]
+                assert [v[2] for v in restored] == [True, False, False, False, False]
+                Toggle(restored[0][3])(False, restored[0][4])
         finally:
             dll.menyoo_plugin_shutdown()
     assert not unexpected, "Unexpected host call without a game"
@@ -126,3 +145,4 @@ if __name__ == "__main__":
         exercise(plugin, abi, "trainer", game="wrong")
         if IMAGE:
             exercise(plugin, abi, "trainer", game="image")
+            exercise(plugin, abi, "trainer", game="no_locations")

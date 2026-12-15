@@ -34,9 +34,9 @@ python -B tests/check_cards.py "$game\data.rpf"
 python -B tests/check_regions.py "$game\levels.rpf"
 ```
 
-| What the checks cover | Reference result for 0.2.0 |
+| What the checks cover | Reference result for 0.2.1 |
 | --- | --- |
-| Executable compatibility | 22 code spans for the supported build |
+| Executable compatibility | 8 code spans for the coordinate path and 14 additional checks for location calls |
 | Hint styling | 63 built-in styles and 131 distinct sprite IDs |
 | Region data | All 1,029 nonzero discovery IDs in the two inspected components |
 | Additional candidates | 717 keys from other sources |
@@ -49,16 +49,17 @@ The text check distinguishes **Eager Beaver Express** (`69FDDB54`) from **Eager 
 1. [Menu callbacks](../src/lib.rs) update the requested categories. The simulation tick processes up to six location lookups per pass.
 2. [Location handling](../src/game/locations.rs) validates the live entry and its parent flags. For a map refresh it temporarily sets the discovery bit in memory under the location lock. It restores the bit immediately after the synchronous call. The regular discovery event is never requested.
 3. A location counts as linked only after the reverse lookup returns the same owner ID and slot. Turning off the layer requests another evaluation using the actual discovery state. Places visited in the meantime stay known.
-4. [Optional layers](../src/catalog.rs) use separate coordinate markers with their own handles. The plugin checks ownership before removal. Additional atlas entries come from the local `menyooStuff/names.json` if present.
+4. The [scheduler](../src/schedule.rs) services the native and coordinate queues independently. A failed key or style is retried separately. After one second of registry unavailability, unexamined sites with a catalog position become eligible for fallback. Known, blocked, linked and outstanding native entries are excluded. If an actual location is confirmed later, the plugin retires its own fallback. **Nur Originalorte** disables fallback without changing the extra layers.
+5. [Optional layers](../src/catalog.rs) use separate coordinate markers with their own handles. The plugin checks ownership before removal. Additional atlas entries come from the local `menyooStuff/names.json` if present.
 
 The plugin calls internal game routines specific to this build. It does not write save files on disk or patch executable code. Unexpected interactions with other threads and automatic saves remain possible. Keep a backup for live testing.
 
 ## Manual checks in story mode
 
-- Compare a known store with an unvisited store of the same kind. Check the icon, color, localized name, description, features, security and value where available.
+- Enable **Nur Originalorte** to isolate native cards. Compare a known store with an unvisited store of the same kind. Check the icon, color, localized name, description, features, security and value where available.
 - Check the store and gas station separately. Compare the entries in `menyooStuff/plugins.log` with the map. A linked marker should respond to focus.
 - Set a waypoint, change categories, visit one of the previewed locations, then switch the layers off and on. Your waypoint and naturally discovered locations should remain.
-- Enable each additional layer on its own. Check dense areas and menu status. Before unloading, turn everything off and wait for zero pending locations and zero active hints.
+- Enable each additional layer on its own. Check dense areas and menu status. Before unloading, turn everything off and wait for zero pending updates, fallback markers and active hints.
 
 ## Sources and attribution
 

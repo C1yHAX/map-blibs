@@ -18,7 +18,7 @@ const STRIDE: u64 = 0x150;
 
 // FNV-1a of the first 64 bytes of each entry, including lookup and text-copy
 // helpers. Fail closed on different title builds; never call a guessed RVA.
-const CHECKS: &[(u64, u64)] = &[
+const LOCATION_CHECKS: &[(u64, u64)] = &[
     (locations::REFRESH, 0x76aba3203ba494e1),
     (0x0080eeb4, 0xc5263e05060e7528),
     (0x0080fd2c, 0xd31d03be0f7f2731),
@@ -33,6 +33,11 @@ const CHECKS: &[(u64, u64)] = &[
     (0x02f6a890, 0xde155727dbe1a488),
     (0x00c192b0, 0xd36aa4fe746eaefa),
     (0x0040f010, 0x7b27d7fc901cde83),
+];
+
+// The coordinate path uses the same eight required checks as 0.1.0.
+// Never bind a location callback unless its additional checks also pass.
+const CHECKS: &[(u64, u64)] = &[
     (CREATE, 0xbca34ae5ee237845),
     (RELEASE, 0xd2c9e14773d8d0eb),
     (SPRITE, 0x19a4115516bcb46e),
@@ -101,7 +106,7 @@ pub struct Game<M = PluginContext> {
     release: Release,
     sprite: SetSprite,
     name: SetName,
-    locations: locations::Api,
+    locations: Option<locations::Api>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -141,26 +146,28 @@ impl Pool {
 impl Game {
     pub fn bind(ctx: PluginContext) -> Option<Self> {
         let base = ctx.game_base();
-        if !pointer(base)
-            || ctx.safe_read::<[u8; 18]>(base + locations::ENTER)
-                != Some([
-                    0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xec, 0x28, 0x8b,
-                    0x69, 0x1c, 0x48, 0x8b, 0x19,
-                ])
-            || !CHECKS.iter().all(|&(offset, expected)| {
+        let matches = |checks: &[(u64, u64)]| {
+            checks.iter().all(|&(offset, expected)| {
                 ctx.safe_read::<[u8; 64]>(base + offset)
                     .is_some_and(|b| digest(&b) == expected)
             })
-        {
+        };
+        if !pointer(base) || !matches(CHECKS) {
             return None;
         }
+        let native = ctx.safe_read::<[u8; 18]>(base + locations::ENTER)
+            == Some([
+                0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xec, 0x28, 0x8b, 0x69,
+                0x1c, 0x48, 0x8b, 0x19,
+            ])
+            && matches(LOCATION_CHECKS);
         // SAFETY: verified x64 title code above. These are resource methods,
         // not MAP script-native handlers. The latter require a current script.
         unsafe {
             Some(Self {
                 base,
                 ctx,
-                locations: locations::Api::bind(base),
+                locations: native.then(|| locations::Api::bind(base)),
                 create: std::mem::transmute::<usize, Create>((base + CREATE) as usize),
                 release: std::mem::transmute::<usize, Release>((base + RELEASE) as usize),
                 sprite: std::mem::transmute::<usize, SetSprite>((base + SPRITE) as usize),
@@ -272,7 +279,7 @@ impl<M: Memory> Game<M> {
     }
 
     pub fn add(&self, pool: Pool, place: &Place) -> Option<Marker> {
-        if place.linked || !self.style_ready(place.style) {
+        if !self.style_ready(place.style) {
             return None;
         }
         let [x, y, z] = place.xyz;

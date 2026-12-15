@@ -140,7 +140,8 @@ pub struct Place {
     pub sprite: u32,
     pub style: u32,
     pub override_sprite: bool,
-    pub linked: bool,
+    // Index in the sorted native catalog, retained across the group sort.
+    pub site: Option<usize>,
 }
 
 pub fn joaat(text: &str) -> u32 {
@@ -179,7 +180,7 @@ impl Place {
             sprite: joaat(sprite),
             style: 0,
             override_sprite: false,
-            linked: false,
+            site: None,
         })
     }
 
@@ -225,8 +226,8 @@ impl Place {
     }
 }
 
-// Regular entries use their real location keys. Coordinates and sprite
-// names are used only for separately requested hint layers.
+// Regular entries prefer their real location keys. A linked coordinate
+// is available as a fallback only for an unconfirmed site.
 pub struct Site {
     pub key: u32,
     pub group: u32,
@@ -300,7 +301,11 @@ pub fn load(folder: Option<&Path>) -> Result<Vec<Place>, String> {
             Place::from_row(line).ok_or_else(|| format!("Invalid location at line {}", i + 1))
         })
         .collect::<Result<_, _>>()?;
-    for row in include_str!("../data/native.tsv").lines().skip(1) {
+    for (site, row) in include_str!("../data/native.tsv")
+        .lines()
+        .skip(1)
+        .enumerate()
+    {
         let idx = row.split('\t').nth(2).ok_or("Missing catalog reference")?;
         if idx != "-" {
             let i = idx
@@ -309,10 +314,10 @@ pub fn load(folder: Option<&Path>) -> Result<Vec<Place>, String> {
                 .and_then(|n| n.checked_sub(1))
                 .ok_or("Invalid catalog row")?;
             let p = places.get_mut(i).ok_or("Unknown catalog row")?;
-            if p.linked || p.group & layer_mask(Regular) == 0 {
+            if p.site.is_some() || p.group & layer_mask(Regular) == 0 {
                 return Err("Invalid native site".into());
             }
-            p.linked = true;
+            p.site = Some(site);
         }
     }
     let atlas = folder
@@ -393,7 +398,14 @@ mod tests {
             .iter()
             .find(|p| p.name.as_bytes() == b"Eager Beaver Gas")
             .unwrap();
-        assert!(store.linked && fuel.linked);
+        assert_eq!(sites[store.site.unwrap()].key, 0x69fddb54);
+        assert_eq!(sites[fuel.site.unwrap()].key, 0x416906e5);
+        assert!(
+            places
+                .iter()
+                .filter_map(|p| p.site.map(|i| (i, p)))
+                .all(|(i, p)| sites[i].group == p.group)
+        );
         assert!(
             sites
                 .iter()

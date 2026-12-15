@@ -12,7 +12,7 @@
 **Map Blips** bringt feste Orte auf deine Karte in GTA VI. Lass dir nur Werkstätten und Tankstellen anzeigen oder schalte gezielt Sammelkarten, Flamingos und versteckte Orte dazu. Missionsziele und Zufallsereignisse bleiben außen vor.
 
 > [!IMPORTANT]
-> **Experimentelle Version 0.2.0** für **GTA VI 1.0.2.1** auf **Windows x64**. Du brauchst den [Menyoo-DX12-Trainer](https://github.com/joeplenty/menyoo-dx12) mit Plugin-API v5 oder v6. Nur im Story-Modus verwenden. Der Sichttest im Spiel für Farben, Fokus und Infokarten steht noch aus.
+> **Experimentelle Version 0.2.1** für **GTA VI 1.0.2.1** auf **Windows x64**. Du brauchst den [Menyoo-DX12-Trainer](https://github.com/joeplenty/menyoo-dx12) mit Plugin-API v5 oder v6. Nur im Story-Modus verwenden. Der Sichttest im Spiel für Farben, Fokus und Infokarten steht noch aus.
 
 ## Installation
 
@@ -20,7 +20,9 @@
 2. Kopiere `menyoo_map_blips.dll` in den Ordner `menyooStuff\plugins\` deiner aktiven Menyoo-Installation. Ersetze eine ältere Version und behalte nur eine Kopie im Plugin-Ordner.
 3. Starte den Story-Modus und öffne <kbd>F7</kbd> → **Plugins** → **Map Blips**. Aktiviere **Kartenblips anzeigen**. Lass das Spiel einige Sekunden unpausiert weiterlaufen und öffne die Karte.
 
-**Für die reguläre Kartenansicht** lässt du alle drei Zusatzebenen aus. Den Kartennebel entfernst du bei Bedarf separat über „Gesamte Karte aufdecken“ in Menyoo.
+**Lass „Nur Originalorte“ beim ersten Versuch aus.** Das Plugin prüft zuerst die Spielorte. Kann es einen Ort nicht verknüpfen, nutzt es nach Möglichkeit einen Ersatzmarker mit dem passenden Kartenstil. Dieser hat keine originale Infokarte. **Nur Originalorte** blendet diese Ersatzmarker aus. Für eine reine Spielansicht schaltest du außerdem die drei Zusatzebenen aus.
+
+Wenn die Ortsdaten vorübergehend blockiert sind, prüft das Plugin sie erneut. Bis zur Bestätigung können sich Marker überlagern. Den Kartennebel entfernst du bei Bedarf separat über „Gesamte Karte aufdecken“ in Menyoo.
 
 ## Vier Ebenen, einzeln schaltbar
 
@@ -30,12 +32,12 @@
 
 | Schalter | Was du auf der Karte findest |
 | --- | --- |
-| **Kartenblips anzeigen** | Läden, Tankstellen, Werkstätten, Sportangebote und weitere Spielorte. GTA VI liefert Symbol, Farbe und verfügbare Ortsinfos. |
+| **Kartenblips anzeigen** | Läden, Tankstellen, Werkstätten, Sportangebote und weitere Spielorte. Für verknüpfte Orte liefert GTA VI Symbol, Farbe und verfügbare Ortsinfos. |
 | **Weitere Ortshinweise** | Zusätzliche Ziele wie Haltestellen und Spielautomaten. Nutzt dieselben Kategorien wie die Spielorte. |
 | **Fundorte** | Sammelkarten, Uhren, Flamingos, Street-Art und mehr. Bereits eingesammelte Objekte bleiben markiert. |
 | **Geheimnisse** | Unterwasserorte, versteckte Tresore und Easter Eggs. Ein installierter Menyoo-Weltatlas kann weitere Orte ergänzen. Enthält Spoiler. |
 
-Alle vier Schalter starten ausgeschaltet. Über **Kategorien**, **Fundorte filtern** und **Geheimnisse filtern** kannst du deine Auswahl eingrenzen.
+Beim Spielstart sind alle Ebenen aus. Beim Neuladen des Plugins in derselben Spielsitzung bleibt die Auswahl erhalten. Über **Kategorien**, **Fundorte filtern** und **Geheimnisse filtern** kannst du deine Auswahl eingrenzen.
 
 <details>
 <summary><strong>Warum zeigt die Grafik 1.670 Orte, wenn das Plugin 1.746 Orts-IDs prüft?</strong></summary>
@@ -49,7 +51,7 @@ Bei Spielorten prüft Map Blips, ob der Marker zum richtigen Ort gehört. So kan
 <details>
 <summary><strong>Wie lese ich den Status und was hilft bei einer vollen Karte?</strong></summary>
 
-**Entdeckt** zählt bereits bekannte Orte. **Verknüpft** zählt zusätzlich bestätigte Zuordnungen zwischen Marker und Spielort. **Offen** zeigt ausstehende Aktualisierungen. **Hinweise** vergleicht aktive und ausgewählte Zusatzmarker.
+**Bekannt** zählt bereits entdeckte Orte und vorhandene Spielmarker. **Verknüpft** zählt zusätzlich bestätigte Zuordnungen zwischen Marker und Spielort. **Ersatzmarker** zählt die Positionsmarker der Hauptkarte. **Hinweise** zählt die aktiven Zusatzmarker. **Offen** zeigt ausstehende Aktualisierungen.
 
 Bei „Karte voll“ schalte zuerst die Zusatzebenen aus oder reduziere die Auswahl. Fehlt ein Ort, prüfe die Kartenfilter und `menyooStuff\plugins.log`. Eine bestätigte Verknüpfung allein beweist noch keine sichtbare Infokarte.
 
@@ -60,7 +62,7 @@ Bei „Karte voll“ schalte zuerst die Zusatzebenen aus oder reduziere die Ausw
 
 Das Plugin setzt den Entdeckungsstatus während einer Kartenberechnung kurz im Arbeitsspeicher und nimmt ihn anschließend zurück. Es schreibt selbst keine Spielstandsdateien. Da es interne Spielroutinen aufruft, sind Nebenwirkungen möglich. Sichere deinen Spielstand vor dem Ausprobieren.
 
-Schalte alle Ebenen aus und warte, bis **Offen** und die Zahl der aktiven Hinweise bei null stehen. Beende das Spiel und entferne nur `menyoo_map_blips.dll`. Selbst entdeckte Orte sollen erhalten bleiben.
+Schalte alle Ebenen aus und warte, bis **Offen**, **Ersatzmarker** und **Hinweise** bei null stehen. Beende das Spiel und entferne nur `menyoo_map_blips.dll`. Selbst entdeckte Orte sollen erhalten bleiben.
 
 </details>
 

@@ -71,6 +71,7 @@ impl Drop for Preview<'_> {
 pub enum ViewState {
     #[default]
     Off,
+    Deferred,
     Missing,
     Blocked,
     Known,
@@ -182,7 +183,7 @@ impl<M: Memory> Game<M> {
             } else {
                 // SAFETY: valid location slot under the map lock. The game's
                 // resolver checks the entity generation before using it.
-                unsafe { (self.locations.slot_handle)(slot) }
+                unsafe { (self.locations.as_ref()?.slot_handle)(slot) }
             };
             if let Some(blip) = pool.slot(handle) {
                 let stamp = self
@@ -206,25 +207,44 @@ impl<M: Memory> Game<M> {
     }
 
     pub fn locations_ready(&self) -> bool {
-        self.ctx
-            .safe_read::<u32>(self.base + TABLE)
-            .is_some_and(|v| v.is_power_of_two() && v <= 65536)
+        self.locations.is_some()
+            && self
+                .ctx
+                .safe_read::<u32>(self.base + TABLE)
+                .is_some_and(|v| v.is_power_of_two() && v <= 65536)
             && self
                 .ctx
                 .safe_read::<u64>(self.base + TABLE + 8)
                 .is_some_and(pointer)
     }
 
+    pub fn location_wait(&self) -> Option<&'static str> {
+        if self.locations.is_none() {
+            return Some("Ortsfunktionen nicht bestätigt");
+        }
+        if !self.locations_ready() {
+            return Some("Ortsverzeichnis nicht bereit");
+        }
+        match self.ctx.safe_read::<u64>(self.base + LOCK) {
+            Some(UNLOCKED) => None,
+            Some(_) => Some("Ortsverzeichnis belegt"),
+            None => Some("Ortsverzeichnis nicht lesbar"),
+        }
+    }
+
     // Returns false if the renderer is busy or the pool has too little space.
     // Called only on the simulation tick with a validated manager.
     pub fn update_site(&self, pool: Pool, view: &mut View, on: bool, spare: &mut usize) -> bool {
+        let Some(api) = self.locations.as_ref() else {
+            return false;
+        };
         let lock = self.base + LOCK;
         if self.ctx.safe_read::<u64>(lock) != Some(UNLOCKED) {
             return false;
         }
         // SAFETY: same recursive location lock used by the 1.0.2.1 map worker.
-        unsafe { (self.locations.enter)(lock) };
-        let _lock = Lock(lock, self.locations.leave);
+        unsafe { (api.enter)(lock) };
+        let _lock = Lock(lock, api.leave);
         let key = view.site.key;
         if !view.touched || !on {
             view.confirmed = None;
@@ -253,6 +273,11 @@ impl<M: Memory> Game<M> {
         }
         if on && view.touched && place.live.is_some() && place.live == view.confirmed {
             view.state = ViewState::Visible;
+            return true;
+        }
+        if on && !view.touched && place.live.is_some() {
+            // An existing game-owned marker must never be replaced or covered.
+            view.state = ViewState::Known;
             return true;
         }
         if !on && !view.touched {
@@ -284,7 +309,7 @@ impl<M: Memory> Game<M> {
         let mut counter = 0;
         // SAFETY: same (runtime, local counter) contract as the title's
         // per-group refresh. This is not a script action or an unlock event.
-        unsafe { (self.locations.refresh)(place.runtime, &mut counter) };
+        unsafe { (api.refresh)(place.runtime, &mut counter) };
         drop(preview);
         if on && self.ctx.safe_read::<u64>(self.base + EVALUATING) == Some(rt) {
             // SAFETY: the evaluator scratch word belongs to this refresh under
@@ -306,16 +331,24 @@ impl<M: Memory> Game<M> {
                 // SAFETY: checked live handle. Ask the same reverse lookup as
                 // the map UI for its direct owner, without redirecting to a
                 // linked sublocation. Both result pointers are stack-local.
-                unsafe { (self.locations.find_slot)(&mut owner, handle, &mut slot, 0) };
+                unsafe { (api.find_slot)(&mut owner, handle, &mut slot, 0) };
                 if owner == key && slot == index {
                     view.confirmed = after.live;
                     view.state = ViewState::Visible;
-                } else {
-                    // A marker with no matching direct owner must not be left
-                    // as a decorative duplicate. Return the decision to GTA.
-                    // SAFETY: same locked runtime, original flags restored.
-                    unsafe { (self.locations.refresh)(place.runtime, &mut counter) };
+                }
+            }
+            if view.confirmed.is_none() {
+                // Roll back before considering a coordinate fallback. Keep a
+                // cleanup ticket if the slot could not be checked afterwards.
+                // SAFETY: same locked runtime, original flags restored.
+                unsafe { (api.refresh)(place.runtime, &mut counter) };
+                if let Some(after) = self.location(pool, key, rt)
+                    && after.slots == place.slots
+                {
                     view.touched = false;
+                    if after.live.is_some() {
+                        view.state = ViewState::Known;
+                    }
                 }
             }
         }
