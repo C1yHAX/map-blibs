@@ -1,0 +1,12 @@
+/target/
+/dist/
+__pycache__/
+*.py[cod]
+*.pdb
+*.dll
+*.rpf
+*.exe
+*.log
+.vs/
+.idea/
+Thumbs.db
